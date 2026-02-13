@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>Fishing Intel Map</title>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css" />
+<style>
+body { margin: 0; font-family: Arial, sans-serif; background-color: #0f172a; color: white; }
+.header { padding: 15px; background: #111827; display: flex; justify-content: space-between; align-items: center; }
+button { background: #22c55e; border: none; padding: 8px 12px; border-radius: 6px; cursor: pointer; color: black; font-weight: bold; }
+#map { height: 80vh; }
+.footer { padding: 10px; text-align: center; background: #111827; font-size: 14px; }
+</style>
+</head>
+<body>
+
+<div class="header">
+<h2>🎣 Fishing Intel Map</h2>
+<button onclick="clearSpots()">Clear All</button>
+</div>
+
+<div id="map"></div>
+
+<div class="footer">
+Click anywhere on the map to add a fishing spot. Choose type and rating!
+</div>
+
+<script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+
+<script>
+const weatherKey = "5caf4bdd6d1ded85c31ba46b447fe694"; // Replace with your OpenWeather API key
+
+var map = L.map('map').setView([27.6, -82.5], 11);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap contributors' }).addTo(map);
+
+var savedSpots = JSON.parse(localStorage.getItem("fishingSpots")) || [];
+
+const typeColors = {
+"Freshwater": "green",
+"Saltwater": "blue",
+"Dock": "orange",
+"Boat": "purple",
+"Reef": "red"
+};
+
+const preloadedSpots = [
+{name:"Lake Manatee North Dock", lat:27.5348, lng:-82.4709, species:"Bass, Crappie, Catfish", type:"Freshwater", rating:4, notes:"Cast from dock, morning bite good", depth:6, reef:false},
+{name:"Lake Manatee South Boat Ramp", lat:27.5285, lng:-82.4753, species:"Bass, Bluegill", type:"Boat", rating:3, notes:"Good for boat fishing, calm mornings", depth:8, reef:false},
+{name:"Manatee River – Emerson Point", lat:27.5291, lng:-82.4952, species:"Redfish, Snook, Trout", type:"Saltwater", rating:5, notes:"Near shoreline structure, tidal influence", depth:4, reef:true},
+{name:"Manatee River – Fort Hamer Bridge", lat:27.5008, lng:-82.4758, species:"Snook, Redfish", type:"Dock", rating:4, notes:"Cast along bridge pilings, mid-tide works", depth:5, reef:true},
+{name:"Terra Ceia Bay Mangroves", lat:27.6372, lng:-82.5403, species:"Trout, Snook, Redfish", type:"Reef", rating:5, notes:"Mangrove flats, shallow", depth:3, reef:true},
+{name:"Gamble Creek Mouth", lat:27.6660, lng:-82.5690, species:"Bass, Catfish, Tarpon", type:"Reef", rating:4, notes:"Mangrove-lined estuary, small boat recommended", depth:5, reef:true}
+];
+
+preloadedSpots.forEach(s => savedSpots.push(s));
+
+async function getWeather(lat, lon) {
+try {
+const res = await fetch(`https://api.openweathermap.org/data/2.5/weather?lat=${lat}&lon=${lon}&units=imperial&appid=${weatherKey}`);
+const data = await res.json();
+if(data && data.main){
+return { temp: data.main.temp, wind: data.wind.speed, condition: data.weather[0].description };
+}
+return null;
+} catch { return null; }
+}
+
+async function getTide(lat, lon){
+try {
+const station = "8726520"; // NOAA Station ID
+const today = new Date();
+const yyyy = today.getFullYear();
+const mm = String(today.getMonth()+1).padStart(2,'0');
+const dd = String(today.getDate()).padStart(2,'0');
+const dateStr = `${yyyy}${mm}${dd}`;
+
+const url = `https://api.tidesandcurrents.noaa.gov/api/prod/datagetter?product=predictions&application=FishingMap&begin_date=${dateStr}&end_date=${dateStr}&datum=MLLW&station=${station}&time_zone=lst_ldt&units=english&interval=hilo&format=json`;
+
+const res = await fetch(url);
+const data = await res.json();
+
+if(data.predictions && data.predictions.length > 0){
+const nextTide = data.predictions[0];
+return { height: parseFloat(nextTide.v), time: new Date(nextTide.t) };
+}
+return null;
+} catch { return null; }
+}
+
+function estimateBestBite(tide){
+const now = new Date();
+if(tide && tide.height > 0) return "Good";
+const hour = now.getHours();
+if(hour >= 6 && hour <= 8) return "Excellent";
+if(hour >= 17 && hour <= 19) return "Excellent";
+return "Average";
+}
+
+async function loadMarker(spot){
+const color = typeColors[spot.type] || "white";
+const marker = L.circleMarker([spot.lat, spot.lng], {
+radius: 10,
+color: color,
+fillColor: color,
+fillOpacity: 0.8
+}).addTo(map);
+
+if(!spot.weather) spot.weather = await getWeather(spot.lat, spot.lng);
+if(!spot.tide) spot.tide = await getTide(spot.lat, spot.lng);
+if(!spot.bestBite) spot.bestBite = estimateBestBite(spot.tide);
+
+let weatherInfo = spot.weather ? `
+🌡 Temp: ${spot.weather.temp}°F<br>
+💨 Wind: ${spot.weather.wind} mph<br>
+☁ Condition: ${spot.weather.condition}
+` : "";
+
+let tideInfo = spot.tide ? `
+🌊 Next Tide: ${spot.tide.height} ft at ${spot.tide.time.toLocaleTimeString()}
+` : "";
+
+let depthInfo = spot.depth ? `🌊 Depth: ${spot.depth} ft` : "🌊 Depth: N/A";
+
+marker.bindPopup(`
+<b>${spot.name}</b><br>
+🎣 Species: ${spot.species}<br>
+Type: ${spot.type}<br>
+⭐ Rating: ${spot.rating}/5<br>
+📝 Notes: ${spot.notes}<br>
+${depthInfo}<br>
+${weatherInfo}
+${tideInfo}<br>
+⏱ Best Bite: ${spot.bestBite}
+`);
+}
+
+savedSpots.forEach(loadMarker);
+
+map.on('click', async function(e){
+var name = prompt("Spot Name:");
+if(!name) return;
+var species = prompt("Fish Species:");
+var type = prompt("Type (Freshwater, Saltwater, Dock, Boat, Reef):");
+var rating = prompt("Rating (1-5):");
+var notes = prompt("Notes:");
+var depth = prompt("Depth in ft (optional):");
+
+const weather = await getWeather(e.latlng.lat, e.latlng.lng);
+const tide = await getTide(e.latlng.lat, e.latlng.lng);
+const bestBite = estimateBestBite(tide);
+
+const newSpot = {
+lat: e.latlng.lat,
+lng: e.latlng.lng,
+name,
+species,
+type,
+rating,
+notes,
+depth,
+reef: type === "Reef",
+weather,
+tide,
+bestBite
+};
+
+savedSpots.push(newSpot);
+localStorage.setItem("fishingSpots", JSON.stringify(savedSpots));
+loadMarker(newSpot);
+});
+
+function clearSpots(){
+if(confirm("Delete all fishing spots?")){
+localStorage.removeItem("fishingSpots");
+location.reload();
+}
+}
+</script>
+
+</body>
+</html>
